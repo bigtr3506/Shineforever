@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shine forever</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Cormorant+Garamond:ital,wght@1,500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: tender, quiet, late-night
+   IDEA: a code-drawn night sky on a dark monitor
+   PICTURE: ringed ASCII sun and moon orbiting each other; where they cross, their light blends into violet and pink
+   COLOUR and TYPE: black sky, gold sun, blue-violet moon; JetBrains Mono for the sky, italic Cormorant for the words
+   LAYOUT: full-screen canvas from the first second, dialogue near the bottom, two small chips in the corner */
+:root{color-scheme:dark;--bg:#020206;--ink:#d9dcf2;--sun:#ffcf7a;--moon:#aab8ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.title{position:fixed;top:max(18px,env(safe-area-inset-top));left:0;right:0;text-align:center;
+  font:500 13px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.02em;color:#7f82a6;pointer-events:none}
+.line{position:fixed;left:0;right:0;bottom:max(11vh,84px);padding:0 24px;text-align:center;
+  font:italic 500 clamp(20px,3.4vw,34px)/1.3 "Cormorant Garamond",Georgia,serif;text-wrap:balance;
+  min-height:2.6em;pointer-events:none;text-shadow:0 0 18px rgba(0,0,0,.9)}
+.line .who{font-style:normal;margin-right:.35em}
+.line.moon{color:var(--moon)}.line.sun{color:var(--sun)}
+.caret{display:inline-block;width:.06em;height:.9em;background:currentColor;margin-left:.08em;vertical-align:-.1em;animation:b 1s steps(1) infinite}
+@keyframes b{50%{opacity:0}}
+.bar{position:fixed;left:0;right:0;bottom:max(14px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:10px;flex-wrap:wrap;padding:0 14px;z-index:2}
+.chip{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:999px;
+  border:1px solid #2c2f55;background:rgba(12,13,31,.78);color:#d9dcf2;font:500 14px "JetBrains Mono",ui-monospace,monospace;cursor:pointer;white-space:nowrap}
+.chip input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:16px}
+.chip.call{border-color:transparent;background:linear-gradient(90deg,#ffb347,#c58cff,#8f9bff);color:#05050c;animation:p 1.6s ease-in-out infinite}
+.chip:focus-visible,.chip:focus-within{outline:2px solid #fff;outline-offset:3px}
+@keyframes p{50%{transform:scale(1.05)}}
+@media (prefers-reduced-motion:reduce){.chip.call,.caret{animation:none}}
+.hint{position:fixed;left:0;right:0;bottom:max(22px,env(safe-area-inset-bottom));text-align:center;z-index:2;pointer-events:none;
+  font:italic 500 22px/1 "Cormorant Garamond",Georgia,serif;color:#c9b8ff;animation:h 2s ease-in-out infinite}
+@keyframes h{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.hint{animation:none}}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-label="Halkalı ASCII güneş ve ay birbirinin etrafında dönüyor"></canvas>
+<div class="title">sunMoon.py · shine forever ☾ ☀</div>
+<div id="line" class="line" aria-live="polite"></div>
+<div id="hint" class="hint hidden">☾ dokun</div>
+
+<script>
+{
+const SONG_FILE = "song.mp3";   // upload a file with this exact name next to index.html
+const DIALOGUE = [
+  [1,  "moon", "if i turned into the moon… would you still go looking for stars?"],
+  [8,  "sun",  "not if you promise me you'll shine forever."],
+  [15, "moon", "and if one night my light runs out?"],
+  [22, "sun",  "then i'll burn bright enough for the both of us."]
+];
+let LOOP = 30, ORBIT = 12;
+const SONG_START = 160;   // 2:40, used for full-length songs
+const RAMP = " .'`,:;-~=+il!ijtfrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@";
+const RING = "-~=+*";
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const cv = document.getElementById("sky");
+const ctx = cv.getContext("2d");
+const lineEl = document.getElementById("line");
+const hint = document.getElementById("hint");
+let W, H, cols, rows, cw, chH, fs, aspect, stars = [], t0 = null, lastLine = -1;
+let audio = null, synced = false, clipLen = 0, loops = 0, prevCur = 0;
+
+const lerp = (a,b,t) => a + (b-a)*t;
+const mix = (c1,c2,t) => c1.map((v,i) => Math.round(lerp(v,c2[i],t)));
+const sunC  = b => b < .5 ? mix([110,25,10],[255,120,25],b/.5) : mix([255,120,25],[255,238,170],(b-.5)/.5);
+const moonC = b => b < .5 ? mix([25,20,90],[95,105,255],b/.5)  : mix([95,105,255],[215,225,255],(b-.5)/.5);
+const sunRingC  = b => mix([90,45,15],[255,200,120],b);
+const moonRingC = b => mix([30,30,90],[160,175,255],b);
+
+function rng(seed){ return () => (seed = (seed*16807) % 2147483647) / 2147483647; }
+
+function resize(){
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  W = innerWidth; H = innerHeight;
+  cv.width = W*dpr; cv.height = H*dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const target = W < 600 ? 84 : Math.min(200, W/7);
+  fs = W / target / 0.6;
+  ctx.font = `500 ${fs}px "JetBrains Mono", ui-monospace, monospace`;
+  cw = ctx.measureText("M").width; chH = fs*1.12;
+  aspect = chH / cw;
+  cols = Math.ceil(W/cw); rows = Math.ceil(H/chH);
+  const r = rng(7); stars = [];
+  const n = Math.max(25, cols*rows/80|0);
+  for (let i=0;i<n;i++) stars.push([r()*cols|0, r()*rows|0, r()*6.283, .6+r()*1.6, r()<.12]);
+}
+
+// Sun and moon circle a shared centre on a tilted orbit; depth (-1..1) says who is in front
+function orbit(t){
+  const a = t / ORBIT * 6.283;
+  const portrait = H > W*1.1, cx = cols/2, cy = rows*.42;
+  const c = Math.cos(a), s = Math.sin(a);
+  if (portrait){
+    const R = rows*.18, tilt = 3*aspect;
+    return { sun:{x:cx + tilt*s, y:cy + R*c, d: s}, moon:{x:cx - tilt*s, y:cy - R*c, d:-s} };
+  }
+  const R = cols*.2, tilt = rows*.07;
+  return { sun:{x:cx + R*c, y:cy + tilt*s, d: s}, moon:{x:cx - R*c, y:cy - tilt*s, d:-s} };
+}
+
+function sphere(B, cx, cy, ry, t, spinRate, L){
+  const rx = ry*aspect, spin = t*spinRate;
+  for (let y = Math.max(0,(cy-ry|0)-1); y < Math.min(rows,(cy+ry|0)+2); y++){
+    const ny = (y-cy)/ry; if (Math.abs(ny) > 1) continue;
+    for (let x = Math.max(0,(cx-rx|0)-1); x < Math.min(cols,(cx+rx|0)+2); x++){
+      const nx = (x-cx)/rx, d = nx*nx+ny*ny;
+      if (d > 1) continue;
+      const nz = Math.sqrt(1-d);
+      const lit = Math.max(0, nx*L[0]+ny*L[1]+nz*L[2]);
+      const lon = Math.atan2(nx,nz)+spin, lat = Math.asin(Math.max(-1,Math.min(1,ny)));
+      const tex = .5 + .5*Math.sin(lon*9+lat*3)*Math.sin(lat*14+t);
+      const b = (.15 + .7*lit + .15*tex) * (.55 + .45*nz);
+      B[y*cols+x] = Math.max(.02, Math.min(1, b));
+    }
+  }
+}
+
+// Saturn-style ring: a thin tilted band. Front half goes over the body, back half hides behind it.
+function ring(Front, Back, cx, cy, ry, t, tiltRad, dir){
+  const rx = ry*aspect, k = .26, inner = 1.32, outer = 1.62;
+  const ext = outer*rx + 1, cs = Math.cos(tiltRad), sn = Math.sin(tiltRad);
+  for (let y = Math.max(0,(cy-ry*.9|0)); y < Math.min(rows,(cy+ry*.9|0)+2); y++){
+    for (let x = Math.max(0,(cx-ext|0)); x < Math.min(cols,(cx+ext|0)+1); x++){
+      const dx = (x-cx)/rx, dy = (y-cy)/ry;
+      const u = dx*cs + dy*sn, v = -dx*sn + dy*cs;
+      const e = Math.hypot(u, v/k);
+      if (e < inner || e > outer) continue;
+      const band = .5 + .5*Math.sin(e*38);                   // ring gaps, like Saturn's
+      const ang = Math.atan2(v/k, u);
+      const shimmer = .5 + .5*Math.sin(ang*6 + t*dir*1.6);
+      const b = .22 + .38*band + .25*shimmer;
+      (v > 0 ? Front : Back)[y*cols+x] = Math.min(1, b);
+    }
+  }
+}
+
+function clock(now){
+  if (t0 === null) t0 = now;
+  if (synced && audio && !audio.paused){
+    const cur = audio.currentTime;
+    if (cur < prevCur - 1) loops++;
+    prevCur = cur;
+    return loops*clipLen + cur;
+  }
+  return reduce ? 3 : (now - t0)/1000;
+}
+
+function frame(now){
+  const T = clock(now), t = T % LOOP;
+  const N = cols*rows;
+  const ch = new Array(N).fill(" "), col = new Array(N);
+
+  for (const [sx,sy,ph,sp,big] of stars){
+    const v = .5+.5*Math.sin(T*sp+ph); if (v < .25) continue;
+    const g = 80+175*v|0, i = sy*cols+sx;
+    ch[i] = v > .6 ? "+" : "."; col[i] = [g,g,Math.min(255,g+20)];
+    if (big && v > .55){
+      const dim = [g/2|0,g/2|0,(g/2|0)+10], arm = v > .8 ? 2 : 1;
+      for (let k=1;k<=arm;k++) for (const [xx,yy,c] of [[sx-k*2,sy,"-"],[sx+k*2,sy,"-"],[sx,sy-k,"|"],[sx,sy+k,"|"]]){
+        if (xx<0||yy<0||xx>=cols||yy>=rows) continue;
+        const j = yy*cols+xx; if (ch[j] === " "){ ch[j] = c; col[j] = dim; }
+      }
+    }
+  }
+
+  const portrait = H > W*1.1;
+  const ry0 = Math.max(3.5, portrait ? Math.min(rows*.12, cols/(aspect*4.0)) : Math.min(rows*.22, cols/(aspect*6.6)));
+  const o = orbit(T);
+  const rs = ry0*(1+.12*o.sun.d), rm = ry0*(1+.12*o.moon.d);
+  const S = new Float32Array(N), M = new Float32Array(N);
+  const SF = new Float32Array(N), SB = new Float32Array(N), MF = new Float32Array(N), MB = new Float32Array(N);
+  sphere(S, o.sun.x,  o.sun.y,  rs, T,  .35, [-.35,-.35,.87]);
+  sphere(M, o.moon.x, o.moon.y, rm, T, -.25, [.55,-.45,.70]);
+  ring(SF, SB, o.sun.x,  o.sun.y,  rs, T, -.22,  1);
+  ring(MF, MB, o.moon.x, o.moon.y, rm, T,  .26, -1);
+
+  const sunFront = o.sun.d >= o.moon.d;
+  for (let i=0;i<N;i++){
+    const bs = S[i], bm = M[i];
+    let b = 0, c = null;
+    // bodies: where both cover a cell, their light blends (sun + moon → violet, pink, white)
+    if (bs && bm){
+      const cs = sunC(bs), cm = moonC(bm), w = sunFront ? .58 : .42;
+      c = cs.map((v,k) => Math.min(255, Math.round((v*w + cm[k]*(1-w)) * 1.35)));
+      b = Math.min(1, Math.max(bs,bm) + .12);
+    } else if (bs){ b = bs; c = sunC(bs); }
+    else if (bm){ b = bm; c = moonC(bm); }
+    // back halves of the rings only show where no body is
+    if (!c){
+      const sb = SB[i], mb = MB[i];
+      if (sb || mb){
+        if (sb && mb){ c = mix(sunRingC(sb), moonRingC(mb), .5).map(v => Math.min(255, v*1.25|0)); b = Math.max(sb,mb)*.8; }
+        else if (sb){ c = sunRingC(sb*.75); b = sb*.6; }
+        else { c = moonRingC(mb*.75); b = mb*.6; }
+        ch[i] = RING[Math.min(RING.length-1, b*RING.length|0)]; col[i] = c;
+        continue;
+      }
+    }
+    // front halves sit over everything, a little see-through
+    const sf = SF[i], mf = MF[i];
+    if (sf || mf){
+      let rc = sf && mf ? mix(sunRingC(sf), moonRingC(mf), .5).map(v => Math.min(255, v*1.25|0)) : sf ? sunRingC(sf) : moonRingC(mf);
+      const rb = Math.max(sf, mf);
+      if (c) rc = mix(c, rc, .7);
+      ch[i] = RING[Math.min(RING.length-1, rb*RING.length|0)]; col[i] = rc;
+      continue;
+    }
+    if (c){ ch[i] = RAMP[b*(RAMP.length-1)|0]; col[i] = c; }
+  }
+
+  ctx.fillStyle = "#020206"; ctx.fillRect(0,0,W,H);
+  ctx.textBaseline = "top";
+  let last = "";
+  for (let y=0;y<rows;y++) for (let x=0;x<cols;x++){
+    const i = y*cols+x, c0 = ch[i]; if (c0 === " ") continue;
+    const c = col[i], s = `rgb(${c[0]},${c[1]},${c[2]})`;
+    if (s !== last){ ctx.fillStyle = s; last = s; }
+    ctx.fillText(c0, x*cw, y*chH);
+  }
+
+  let li = -1; DIALOGUE.forEach((d,k) => { if (t >= d[0]) li = k; });
+  if (li === -1){ if (lastLine !== -1){ lineEl.textContent = ""; lineEl.className = "line"; lastLine = -1; } }
+  else {
+    const [start, who, text] = DIALOGUE[li];
+    const n = reduce ? text.length : Math.min(text.length, (t-start)*22|0);
+    lineEl.className = "line " + who;
+    lineEl.innerHTML = "";
+    const w = document.createElement("span"); w.className = "who"; w.textContent = who === "moon" ? "☾" : "☀";
+    const s = document.createElement("span"); s.textContent = text.slice(0,n);
+    const k = document.createElement("span"); k.className = "caret";
+    lineEl.append(w, s, k);
+    lastLine = li;
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- sound ----------
+function setupSync(){
+  const d = audio.duration;
+  if (!isFinite(d) || d <= 0) return;
+  if (d < 60){
+    synced = true; clipLen = d; ORBIT = d; LOOP = d*2;
+    DIALOGUE[0][0] = .4; DIALOGUE[1][0] = d*.5; DIALOGUE[2][0] = d + .4; DIALOGUE[3][0] = d*1.5;
+    audio.loop = true;
+  } else {
+    synced = false; ORBIT = 12; LOOP = 30;
+    DIALOGUE[0][0] = 1; DIALOGUE[1][0] = 8; DIALOGUE[2][0] = 15; DIALOGUE[3][0] = 22;
+    audio.loop = false;
+  }
+}
+function showState(){
+  hint.classList.toggle("hidden", !audio || !audio.paused);
+}
+function playSong(){
+  if (!audio) return Promise.resolve();
+  loops = 0; prevCur = 0; t0 = null;
+  try { audio.currentTime = synced ? 0 : SONG_START; } catch(e){}
+  return audio.play().then(showState, showState);
+}
+function useAudio(src, label){
+  if (audio){ audio.pause(); }
+  audio = new Audio(src);
+  audio.preload = "auto";
+  audio.setAttribute("playsinline", "");
+  audio.addEventListener("loadedmetadata", () => { setupSync(); playSong(); });   // try to start straight away
+  audio.addEventListener("ended", () => { if (!synced) playSong(); });
+  audio.addEventListener("play", showState);
+  audio.addEventListener("pause", showState);
+  audio.addEventListener("error", () => { audio = null; hint.classList.add("hidden"); });   // no song.mp3 found: run silently
+  showState();
+}
+
+// The sound starts with the very first touch (browsers block sound until then)
+function firstTouch(){ if (audio && audio.paused) playSong(); }
+addEventListener("pointerdown", firstTouch);
+addEventListener("keydown", firstTouch);
+
+addEventListener("resize", resize);
+resize();
+document.fonts && document.fonts.ready.then(resize);
+requestAnimationFrame(frame);
+
+useAudio(SONG_FILE);
+}
+</script>
+</body>
+</html>
